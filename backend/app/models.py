@@ -6,6 +6,7 @@ The TypeScript types of the frontend are generated from these (`scripts/export_s
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
@@ -52,6 +53,9 @@ MAX_ADVICE_LENGTH = 1000
 MAX_QUOTE_LENGTH = 600
 MAX_EXTRACTED_EVENTS = 60
 MAX_SOURCE_URL_LENGTH = 500
+MAX_DO_AVOID_LENGTH = 300
+MAX_ANGLE_NOTE_LENGTH = 200
+MAX_ANGLES_PER_EVENT = 8
 
 ZodiacSign = Literal[
     "Aries",
@@ -456,13 +460,23 @@ ASPECTS: tuple[str, ...] = get_args(Aspect)
 ZODIAC: tuple[str, ...] = get_args(ZodiacSign)
 
 
+logger = logging.getLogger("uvicorn.error")
+
+
 def _known_planets(value: Any) -> Any:
     """The planets the app knows, each once; anything else is left out instead of failing."""
+    if value is None:
+        return None
     if not isinstance(value, list):
+        logger.warning("Dropped unrecognized planets value: %r", value)
         return None
     names = {name.lower(): name for name in PLANETS}
     found = [names.get(item.strip().lower()) for item in value if isinstance(item, str)]
-    return list(dict.fromkeys(name for name in found if name)) or None
+    cleaned = list(dict.fromkeys(name for name in found if name))
+    if not cleaned:
+        logger.warning("Dropped planets value to None: %r", value)
+        return None
+    return cleaned
 
 
 def _known(options: tuple[str, ...]) -> Any:
@@ -484,6 +498,61 @@ def _known_life_areas(value: Any) -> Any:
     return list(dict.fromkeys(item for item in value if item in LIFE_AREAS))
 
 
+Emphasis = Literal["normal", "major"]
+EMPHASES: tuple[str, ...] = get_args(Emphasis)
+
+EventKind = Literal["spike", "background"]
+EVENT_KINDS: tuple[str, ...] = get_args(EventKind)
+
+Audience = Literal[
+    "parents",
+    "couples",
+    "singles",
+    "employees",
+    "business",
+    "students",
+    "homeowners",
+    "general",
+]
+AUDIENCES: tuple[str, ...] = get_args(Audience)
+
+
+def _known_or_default(options: tuple[str, ...], default: str) -> Any:
+    return BeforeValidator(lambda value: value if value in options else default)
+
+
+def _optional_text(value: Any) -> Any:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+class EventAngle(ApiModel):
+    """Source-stated audience framing for an event. Complements life_areas."""
+
+    audience: Audience
+    note: _bounded(MAX_ANGLE_NOTE_LENGTH)  # type: ignore[valid-type]
+    area: Annotated[LifeArea | None, _known(LIFE_AREAS)] = None
+
+
+def _known_angles(value: Any) -> list[EventAngle]:
+    if not isinstance(value, list):
+        return []
+    kept: list[EventAngle] = []
+    for item in value:
+        if len(kept) >= MAX_ANGLES_PER_EVENT:
+            break
+        if isinstance(item, EventAngle):
+            kept.append(item)
+            continue
+        try:
+            kept.append(EventAngle.model_validate(item))
+        except ValidationError:
+            continue
+    return kept
+
+
 Planets = Annotated[list[Planet] | None, BeforeValidator(_known_planets)]
 OptionalAspect = Annotated[Aspect | None, _known(ASPECTS)]
 House = Annotated[int | None, BeforeValidator(_known_house)]
@@ -491,6 +560,9 @@ LifeAreaTags = Annotated[
     list[LifeArea], Field(min_length=1, max_length=len(LIFE_AREAS)), AfterValidator(_unique)
 ]
 PersonalNote = Annotated[str, Field(max_length=MAX_PERSONAL_NOTE_LENGTH), AfterValidator(str.strip)]
+OptionalDoAvoid = Annotated[
+    str | None, Field(max_length=MAX_DO_AVOID_LENGTH), BeforeValidator(_optional_text)
+]
 
 
 class ExtractedEvent(ApiModel):
@@ -510,6 +582,13 @@ class ExtractedEvent(ApiModel):
     aspect: OptionalAspect = None
     house: House = None
     in_sign: Annotated[ZodiacSign | None, _known(ZODIAC)] = None
+    emphasis: Annotated[Emphasis, _known_or_default(EMPHASES, "normal")] = "normal"
+    kind: Annotated[EventKind, _known_or_default(EVENT_KINDS, "spike")] = "spike"
+    do: OptionalDoAvoid = None
+    avoid: OptionalDoAvoid = None
+    angles: Annotated[list[EventAngle], BeforeValidator(_known_angles)] = Field(
+        default_factory=list
+    )
 
 
 class ExtractorAnswer(ApiModel):
@@ -544,6 +623,18 @@ class ActiveWindow(ApiModel):
     end: IsoDate | None = None  # inclusive last day, when it is after the event's date
 
 
+WeatherState = Literal["clear", "favorable", "caution", "mixed"]
+
+
+class DayScore(ApiModel):
+    """Deterministic daily intensity and weather state computed from verifiable event signals."""
+
+    date: IsoDate
+    intensity: Annotated[int, Field(ge=0, le=5)]
+    weather: WeatherState
+    event_ids: list[str] = Field(default_factory=list)
+
+
 class ForecastEvent(ApiModel):
     """One event of the forecast. Dates, type, life areas and citations come from the extracted
     events it is built from; only the title, summary and personal note are the Synthesizer's."""
@@ -565,12 +656,18 @@ class ForecastEvent(ApiModel):
     aspect: Aspect | None = None
     house: Annotated[int, Field(ge=1, le=12)] | None = None  # counted from the reading sign
     active_windows: list[ActiveWindow] | None = None  # per source that states one
+    emphasis: Emphasis = "normal"
+    kind: EventKind = "spike"
+    do: OptionalDoAvoid = None
+    avoid: OptionalDoAvoid = None
+    angles: list[EventAngle] | None = None
 
 
 class MonthlyForecast(ApiModel):
     theme: str
     events: list[ForecastEvent]
     ics_content: str
+    days: list[DayScore] = Field(default_factory=list)
 
 
 class SourceReport(ApiModel):

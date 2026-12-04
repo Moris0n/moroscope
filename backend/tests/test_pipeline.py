@@ -665,6 +665,8 @@ async def test_events_get_stable_ids_and_a_personal_note_only_with_a_life_contex
         "personalNote",
         "sourceUrls",
         "inFocus",
+        "emphasis",
+        "kind",
     }
     assert re.fullmatch(r"[0-9a-f]{12}", first["id"])
     assert "personalNote" not in personal["events"][1]

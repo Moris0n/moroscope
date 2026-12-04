@@ -105,11 +105,44 @@ export interface CuratedSourcesResponse {
   sources: CuratedSourceInfo[];
 }
 /**
+ * Deterministic daily intensity and weather state computed from verifiable event signals.
+ *
+ * This interface was referenced by `MoroscopeApi`'s JSON-Schema
+ * via the `definition` "DayScore".
+ */
+export interface DayScore {
+  date: string;
+  eventIds?: string[];
+  intensity: number;
+  weather: 'clear' | 'favorable' | 'caution' | 'mixed';
+}
+/**
  * This interface was referenced by `MoroscopeApi`'s JSON-Schema
  * via the `definition` "ErrorResponse".
  */
 export interface ErrorResponse {
   error: string;
+}
+/**
+ * Source-stated audience framing for an event. Complements life_areas.
+ *
+ * This interface was referenced by `MoroscopeApi`'s JSON-Schema
+ * via the `definition` "EventAngle".
+ */
+export interface EventAngle {
+  area?:
+    | 'career'
+    | 'money'
+    | 'love'
+    | 'family'
+    | 'health'
+    | 'community'
+    | 'communication'
+    | 'learning'
+    | 'creativity'
+    | 'rest';
+  audience: 'parents' | 'couples' | 'singles' | 'employees' | 'business' | 'students' | 'homeowners' | 'general';
+  note: string;
 }
 /**
  * This interface was referenced by `MoroscopeApi`'s JSON-Schema
@@ -128,6 +161,7 @@ export interface Evidence {
  */
 export interface ForecastEvent {
   activeWindows?: ActiveWindow[];
+  angles?: EventAngle[];
   aspect?:
     | 'newMoon'
     | 'fullMoon'
@@ -141,11 +175,15 @@ export interface ForecastEvent {
     | 'square'
     | 'trine'
     | 'sextile';
+  avoid?: string;
   date: string;
+  do?: string;
+  emphasis?: 'normal' | 'major';
   endDate?: string;
   house?: number;
   id: string;
   inFocus?: boolean;
+  kind?: 'spike' | 'background';
   lifeAreas: (
     | 'career'
     | 'money'
@@ -194,6 +232,7 @@ export interface ForecastResponse {
  * via the `definition` "MonthlyForecast".
  */
 export interface MonthlyForecast {
+  days?: DayScore[];
   events: ForecastEvent[];
   icsContent: string;
   theme: string;

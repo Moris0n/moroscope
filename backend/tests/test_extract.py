@@ -1,10 +1,22 @@
+import logging
+
 import pytest
+from pydantic import ValidationError
 
-from app.extract import days_named, quote_in_document, squash, verify_answer
-from app.models import ExtractedEvent
+from app.config import AgentConfig
+from app.extract import (
+    EXTRACTION_CACHE_VERSION,
+    _cache_path,
+    days_named,
+    quote_in_document,
+    squash,
+    verify_answer,
+)
+from app.models import EventAngle, ExtractedEvent
 from app.validation import parse_month_range
+from app.youtube import slice_transcript
 
-from .helpers import extracted_event
+from .helpers import Upstream, extracted_event, make_deps
 
 NOVEMBER = parse_month_range("November 2026")
 PAGE = (
@@ -33,20 +45,28 @@ def test_a_quote_is_found_whatever_its_case_punctuation_and_spacing():
     assert squash("  “Retrograde relief!”\nMercury ") == "retrograderelieffmercury".replace(
         "ff", "f"
     )
-    assert quote_in_document("new moon on November 9", PAGE)
-    assert quote_in_document("NEW MOON on  november 9", PAGE)
-    assert quote_in_document('"Retrograde relief!" Mercury and Venus turn direct November 13', PAGE)
+    assert quote_in_document("new moon on November 9", PAGE) is not None
+    assert quote_in_document("NEW MOON on  november 9", PAGE) is not None
+    assert (
+        quote_in_document('"Retrograde relief!" Mercury and Venus turn direct November 13', PAGE)
+        is not None
+    )
     # Across a heading and its paragraph, and in a transcript without any punctuation.
-    assert quote_in_document("new moon on November 9. Fixture new moon paragraph", PAGE)
-    assert quote_in_document("On the 13th of November, Mercury and Venus turn direct.", TRANSCRIPT)
+    assert quote_in_document("new moon on November 9. Fixture new moon paragraph", PAGE) is not None
+    assert (
+        quote_in_document("On the 13th of November, Mercury and Venus turn direct.", TRANSCRIPT)
+        is not None
+    )
     # Shortened with an ellipsis: the parts must be there, in that order.
-    assert quote_in_document("Scorpio new moon ... Mercury and Venus turn direct", PAGE)
-    assert not quote_in_document("Mercury and Venus turn direct … Scorpio new moon", PAGE)
+    assert quote_in_document("Scorpio new moon ... Mercury and Venus turn direct", PAGE) is not None
+    assert quote_in_document("Mercury and Venus turn direct … Scorpio new moon", PAGE) is None
 
-    assert not quote_in_document("full moon on November 9", PAGE)
-    assert not quote_in_document("Mercury and Venus turn direct November 14", PAGE)
-    assert not quote_in_document("new moon", PAGE), "too short to prove anything"
-    assert not quote_in_document("... !!! ...", PAGE)
+    assert quote_in_document("full moon on November 9", PAGE) is None
+    assert quote_in_document("Mercury and Venus turn direct November 14", PAGE) is None
+    assert quote_in_document("new moon", PAGE) is None, "too short to prove anything"
+    assert quote_in_document("... !!! ...", PAGE) is None
+    # Match at position 0 returns 0 (not None).
+    assert quote_in_document("Scorpio Monthly Horoscope", PAGE) == 0
 
 
 @pytest.mark.parametrize(
@@ -365,3 +385,180 @@ def test_optional_details_outside_the_known_values_are_left_out_not_fatal():
     )
     assert (kept.planets, kept.aspect, kept.house, kept.in_sign) == (None, "newMoon", 8, "Scorpio")
     assert ExtractedEvent.model_validate(extracted_event(house="8")).house is None
+
+
+def test_caption_noise_is_stripped_before_quote_verification():
+    cues = [
+        (0.0, ">> [Music] On the 13th of November [snorts]"),
+        (4.0, "[laughter] Mercury and Venus [gasps] turn direct [Applause]"),
+    ]
+    cleaned = slice_transcript(cues, 0, 10)
+    assert cleaned == "On the 13th of November Mercury and Venus turn direct"
+    events, dropped = verify(
+        extracted_event(
+            date="2026-11-13", quote="On the 13th of November Mercury and Venus turn direct"
+        ),
+        document=doc(cleaned),
+    )
+    assert len(events) == 1 and dropped == []
+
+
+def test_quote_tolerance_handles_five_word_stutter_and_rejects_fabrications():
+    stutter_doc = (
+        "my dear scorpios on the 13th of november you know like i mean "
+        "mercury and venus turn direct in your sign"
+    )
+    quote = "on the 13th of november mercury and venus turn direct"
+    pos = quote_in_document(quote, stutter_doc)
+    assert pos == stutter_doc.index("on the 13th")
+
+    # 6 skipped document tokens exceeds the budget.
+    too_long_stutter = (
+        "my dear scorpios on the 13th of november you know like i mean well "
+        "mercury and venus turn direct"
+    )
+    assert quote_in_document(quote, too_long_stutter) is None
+
+    # One-directional: extra/fabricated words in the quote never match.
+    assert (
+        quote_in_document("on the 13th of november mars and venus turn direct", stutter_doc) is None
+    )
+    assert (
+        quote_in_document("on the 14th of november mercury and venus turn direct", stutter_doc)
+        is None
+    )
+    # Short quote cannot bridge unrelated sentences with a wrong date.
+    two_events = "new moon on November 9. Mercury turns direct November 13."
+    assert quote_in_document("new moon on November 13", two_events) is None
+
+
+def test_day_lookbehind_accepts_day_immediately_before_quote():
+    content = (
+        "Heading: November 9 brings a Scorpio new moon. "
+        "Fresh starts in career and creative work open up now."
+    )
+    events, dropped = verify(
+        extracted_event(
+            date="2026-11-09", quote="Fresh starts in career and creative work open up now."
+        ),
+        document=doc(content),
+    )
+    assert len(events) == 1 and dropped == []
+
+    # Too far back (>10 words before the quote): dropped.
+    far_content = (
+        "November 9 is notable because "
+        + " ".join(["filler"] * 12)
+        + " Fresh starts in career and creative work open up now."
+    )
+    events, dropped = verify(
+        extracted_event(
+            date="2026-11-09", quote="Fresh starts in career and creative work open up now."
+        ),
+        document=doc(far_content),
+    )
+    assert events == [] and dropped == ["the quote does not name the day"]
+
+    # When the quote itself names a day, lookbehind does not override a wrong date.
+    events, dropped = verify(
+        extracted_event(
+            date="2026-11-09",
+            quote="On November 13 fresh starts in career open up now.",
+        ),
+        document=doc("November 9 note: On November 13 fresh starts in career open up now."),
+    )
+    assert events == [] and dropped == ["the quote does not name the day"]
+
+
+def test_planets_fallback_for_lunations_and_logging_on_dropped_planets(caplog):
+    text = "New moon in Scorpio on November 9. Full moon in Gemini on November 24. Trine on November 15."
+    events, dropped = verify(
+        extracted_event(
+            date="2026-11-09",
+            quote="New moon in Scorpio on November 9",
+            aspect="newMoon",
+            planets=[],
+        ),
+        extracted_event(
+            date="2026-11-24",
+            quote="Full moon in Gemini on November 24",
+            aspect="fullMoon",
+        ),
+        extracted_event(
+            date="2026-11-15",
+            quote="Trine on November 15",
+            aspect="trine",
+            planets=[],
+        ),
+        document=doc(text),
+    )
+    assert dropped == []
+    by_date = {e.date: e.event.planets for e in events}
+    assert by_date == {
+        "2026-11-09": ["Sun", "Moon"],
+        "2026-11-24": ["Sun", "Moon"],
+        "2026-11-15": None,
+    }
+
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+        ev = ExtractedEvent.model_validate(extracted_event(planets=["Vulcan"]))
+    assert ev.planets is None
+    assert "Vulcan" in caplog.text
+
+
+def test_extracted_event_new_fields_defaults_validation_and_cache_version(tmp_path, monkeypatch):
+    default_ev = ExtractedEvent.model_validate(extracted_event())
+    assert default_ev.emphasis == "normal"
+    assert default_ev.kind == "spike"
+    assert default_ev.do is None
+    assert default_ev.avoid is None
+    assert default_ev.angles == []
+
+    rich = ExtractedEvent.model_validate(
+        extracted_event(
+            emphasis="major",
+            kind="background",
+            do="  Review contracts carefully  ",
+            avoid="  Impulse purchases  ",
+            angles=[
+                {"audience": "parents", "note": "Check school schedules", "area": "family"},
+                {"audience": "business", "note": "Delay signing"},
+                {"audience": "freelancers", "note": "Not in fixed vocabulary"},
+            ],
+        )
+    )
+    assert (rich.emphasis, rich.kind) == ("major", "background")
+    assert rich.do == "Review contracts carefully"
+    assert rich.avoid == "Impulse purchases"
+    assert [(a.audience, a.note, a.area) for a in rich.angles] == [
+        ("parents", "Check school schedules", "family"),
+        ("business", "Delay signing", None),
+    ]
+
+    # Free-text audience is rejected by EventAngle.
+    with pytest.raises(ValidationError):
+        EventAngle.model_validate({"audience": "freelancers", "note": "x"})
+
+    # Unknown emphasis/kind fall back to defaults.
+    fallback = ExtractedEvent.model_validate(extracted_event(emphasis="huge", kind="wave"))
+    assert (fallback.emphasis, fallback.kind) == ("normal", "spike")
+
+    # Cache path includes EXTRACTION_CACHE_VERSION so bumping it busts the cache.
+    deps = make_deps(Upstream())
+    deps.data_dir = tmp_path
+    cfg = AgentConfig(
+        nebius_api_key="k",
+        nebius_base_url="https://nebius.example/v1",
+        nebius_model="m",
+        tavily_api_key="t",
+    )
+    payload = {
+        "month": {},
+        "sign": "Scorpio",
+        "document": {"source": "s", "title": "t", "content": "c"},
+    }
+    p1 = _cache_path(deps, cfg, payload)
+    monkeypatch.setattr("app.extract.EXTRACTION_CACHE_VERSION", EXTRACTION_CACHE_VERSION + 1)
+    p2 = _cache_path(deps, cfg, payload)
+    assert p1 != p2
+    assert p1.parent == tmp_path / "cache" / "extractions"

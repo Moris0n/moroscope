@@ -140,8 +140,12 @@ def sign_chapters(chapters: list[tuple[int, str]]) -> dict[str, tuple[int, float
     return found
 
 
+_CAPTION_NOISE_RE = re.compile(r"\[[a-z\s_-]+\]|>>+", re.IGNORECASE)
+
+
 def slice_transcript(cues: list[Cue], start: float, end: float) -> str:
-    text = " ".join(text.strip() for at, text in cues if start <= at < end)
+    cleaned = (_CAPTION_NOISE_RE.sub(" ", text).strip() for at, text in cues if start <= at < end)
+    text = " ".join(part for part in cleaned if part)
     return re.sub(r"\s+", " ", text).strip()
 
 

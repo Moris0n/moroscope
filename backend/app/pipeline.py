@@ -300,7 +300,9 @@ async def run_forecast_pipeline(
     synthesized = await call_nebius_chat(config, deps, SYNTHESIZER_PROMPT, payload)
 
     on_step(5)
-    errors, forecast = assemble_forecast(synthesized, events, personal_notes=bool(life_context))
+    errors, forecast = assemble_forecast(
+        synthesized, events, personal_notes=bool(life_context), month=month_range
+    )
     if errors or forecast is None:
         raise PipelineError(
             502,

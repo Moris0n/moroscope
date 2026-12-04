@@ -1,5 +1,5 @@
 from app.extract import verify_answer
-from app.forecast import assemble_forecast, rank_events, synthesizer_payload
+from app.forecast import assemble_forecast, merged_event_id, rank_events, synthesizer_payload
 from app.models import LifeContext
 from app.priorities import build_priorities
 from app.validation import parse_month_range
@@ -196,8 +196,9 @@ def test_events_from_several_sources_merge_where_their_dates_are_the_same():
         ("2026-11-24", "Full moon in Gemini"),
     ]
     moon, mercury, spending, full = out["events"]
+    moon_members = [e for e in events if e.verified.event.title == "New moon in Scorpio"]
     assert moon == {
-        "id": next(e.id for e in events if e.verified.event.title == "New moon in Scorpio"),
+        "id": merged_event_id(moon_members),
         "date": "2026-11-09",
         "title": "Scorpio new moon",
         "type": "keyDate",
@@ -208,6 +209,8 @@ def test_events_from_several_sources_merge_where_their_dates_are_the_same():
         "planets": ["Moon"],
         "aspect": "newMoon",
         "house": 1,
+        "emphasis": "normal",
+        "kind": "spike",
     }, "no personal note without a life context"
     # One source calls it favourable, the other advises care: a key date, citing both.
     assert (mercury["type"], mercury["sourceUrls"], mercury["inFocus"]) == ("keyDate", [A, B], True)
@@ -333,7 +336,30 @@ def test_ids_stay_the_same_whatever_the_synthesizer_writes_or_merges():
     separate = assemble({"theme": "other words", "groups": []}, events)
     merged_ids = {e["id"] for e in merged["events"]}
     assert len(merged_ids) == 5 and len(separate["events"]) == 6
-    assert merged_ids < {e["id"] for e in separate["events"]}
-    # The merged event carries the id of its first member.
-    first = next(e for e in events if e.verified.event.title == "New moon in Scorpio")
-    assert next(e for e in merged["events"] if e["title"] == "Merged")["id"] == first.id
+    # Unmerged events keep their extracted id; the merged event gets a canonical hash of its members.
+    members = [e for e in events if e.verified.event.title == "New moon in Scorpio"]
+    merged_event = next(e for e in merged["events"] if e["title"] == "Merged")
+    assert merged_event["id"] == merged_event_id(members)
+    assert merged_event["id"] not in {m.id for m in members}
+    assert (merged_ids - {merged_event["id"]}) < {e["id"] for e in separate["events"]}
+
+
+def test_merged_event_id_is_stable_under_member_reordering():
+    # Priority on "health" ranks source A's new moon first; priority on "love" ranks source B's first.
+    health_first, _ = ranked(["health"])
+    love_first, _ = ranked(["love"])
+    m1 = [e for e in health_first if e.verified.event.title == "New moon in Scorpio"]
+    m2 = [e for e in love_first if e.verified.event.title == "New moon in Scorpio"]
+    assert [e.id for e in m1] == list(reversed([e.id for e in m2]))
+
+    out1 = assemble(
+        {"theme": "t", "groups": [group(health_first, "New moon in Scorpio", title="Merged")]},
+        health_first,
+    )
+    out2 = assemble(
+        {"theme": "t", "groups": [group(love_first, "New moon in Scorpio", title="Merged")]},
+        love_first,
+    )
+    id1 = next(e["id"] for e in out1["events"] if e["title"] == "Merged")
+    id2 = next(e["id"] for e in out2["events"] if e["title"] == "Merged")
+    assert id1 == id2 == merged_event_id(m1) == merged_event_id(m2)

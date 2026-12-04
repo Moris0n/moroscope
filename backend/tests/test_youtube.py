@@ -95,6 +95,11 @@ def test_slice_transcript_takes_the_half_open_interval():
         "my dear scorpios on the 13th of november mercury and venus turn direct"
     )
     assert slice_transcript(TRANSCRIPT, 500, 600) == ""
+    noisy = [
+        (0.0, ">> [Music] Hello [SNORTS] scorpios"),
+        (5.0, "[laughter] >> [Applause] big day [gasps]"),
+    ]
+    assert slice_transcript(noisy, 0, 10) == "Hello scorpios big day"
 
 
 def test_video_documents_are_the_sign_chapter_alone_with_a_deep_link():

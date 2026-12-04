@@ -189,6 +189,41 @@
       "title": "CuratedSourcesResponse",
       "type": "object"
     },
+    "DayScore": {
+      "description": "Deterministic daily intensity and weather state computed from verifiable event signals.",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "eventIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "intensity": {
+          "maximum": 5,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "weather": {
+          "enum": [
+            "clear",
+            "favorable",
+            "caution",
+            "mixed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "intensity",
+        "weather"
+      ],
+      "title": "DayScore",
+      "type": "object"
+    },
     "ErrorResponse": {
       "properties": {
         "error": {
@@ -199,6 +234,49 @@
         "error"
       ],
       "title": "ErrorResponse",
+      "type": "object"
+    },
+    "EventAngle": {
+      "description": "Source-stated audience framing for an event. Complements life_areas.",
+      "properties": {
+        "area": {
+          "enum": [
+            "career",
+            "money",
+            "love",
+            "family",
+            "health",
+            "community",
+            "communication",
+            "learning",
+            "creativity",
+            "rest"
+          ],
+          "type": "string"
+        },
+        "audience": {
+          "enum": [
+            "parents",
+            "couples",
+            "singles",
+            "employees",
+            "business",
+            "students",
+            "homeowners",
+            "general"
+          ],
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 200,
+          "type": "string"
+        }
+      },
+      "required": [
+        "audience",
+        "note"
+      ],
+      "title": "EventAngle",
       "type": "object"
     },
     "Evidence": {
@@ -231,6 +309,12 @@
           },
           "type": "array"
         },
+        "angles": {
+          "items": {
+            "$ref": "#/$defs/EventAngle"
+          },
+          "type": "array"
+        },
         "aspect": {
           "enum": [
             "newMoon",
@@ -248,7 +332,23 @@
           ],
           "type": "string"
         },
+        "avoid": {
+          "maxLength": 300,
+          "type": "string"
+        },
         "date": {
+          "type": "string"
+        },
+        "do": {
+          "maxLength": 300,
+          "type": "string"
+        },
+        "emphasis": {
+          "default": "normal",
+          "enum": [
+            "normal",
+            "major"
+          ],
           "type": "string"
         },
         "endDate": {
@@ -265,6 +365,14 @@
         "inFocus": {
           "default": false,
           "type": "boolean"
+        },
+        "kind": {
+          "default": "spike",
+          "enum": [
+            "spike",
+            "background"
+          ],
+          "type": "string"
         },
         "lifeAreas": {
           "items": {
@@ -511,6 +619,12 @@
     },
     "MonthlyForecast": {
       "properties": {
+        "days": {
+          "items": {
+            "$ref": "#/$defs/DayScore"
+          },
+          "type": "array"
+        },
         "events": {
           "items": {
             "$ref": "#/$defs/ForecastEvent"

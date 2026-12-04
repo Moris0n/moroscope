@@ -6,6 +6,7 @@ life areas, houses and citations are taken from those events here, in code.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -15,8 +16,10 @@ from pydantic import ValidationError
 from .extract import VerifiedEvent
 from .ics import build_ics_calendar
 from .models import (
+    MAX_ANGLES_PER_EVENT,
     MAX_SOURCE_URLS_PER_EVENT,
     ActiveWindow,
+    EventAngle,
     ForecastEvent,
     MonthlyForecast,
     SynthesizedGroup,
@@ -24,7 +27,8 @@ from .models import (
     error_messages,
 )
 from .priorities import Priorities, house_of, with_house_areas
-from .validation import MAX_EXCERPT_LENGTH
+from .scoring import score_month_days
+from .validation import MAX_EXCERPT_LENGTH, MonthRange
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -123,6 +127,15 @@ def _first(values: Any) -> Any:
     return next((value for value in values if value is not None), None)
 
 
+def merged_event_id(members: list[RankedEvent]) -> str:
+    """Canonical id for a forecast event: the member's own id when alone, or a sha256[:12] hash
+    of the sorted member ids when merged so the id is stable regardless of rank order."""
+    if len(members) == 1:
+        return members[0].id
+    key = "|".join(sorted(m.id for m in members))
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
 def _event(
     members: list[RankedEvent], title: str, summary: str, personal_note: str | None
 ) -> ForecastEvent:
@@ -140,8 +153,16 @@ def _event(
                     source_url=verified.url, start=verified.active_from, end=verified.active_until
                 ),
             )
+    angles: list[EventAngle] = []
+    seen_angles: set[tuple[str, str, str | None]] = set()
+    for m in members:
+        for angle in m.verified.event.angles:
+            key = (angle.audience, angle.note, angle.area)
+            if key not in seen_angles and len(angles) < MAX_ANGLES_PER_EVENT:
+                seen_angles.add(key)
+                angles.append(angle)
     return ForecastEvent(
-        id=first.id,
+        id=merged_event_id(members),
         date=first.verified.date,
         end_date=first.verified.end_date,
         title=title,
@@ -157,11 +178,23 @@ def _event(
         aspect=_first(m.verified.event.aspect for m in members),
         house=_first(m.house for m in members),
         active_windows=list(windows.values())[:MAX_SOURCE_URLS_PER_EVENT] or None,
+        emphasis="major"
+        if any(m.verified.event.emphasis == "major" for m in members)
+        else "normal",
+        kind="background"
+        if all(m.verified.event.kind == "background" for m in members)
+        else "spike",
+        do=_first(m.verified.event.do for m in members),
+        avoid=_first(m.verified.event.avoid for m in members),
+        angles=angles or None,
     )
 
 
 def assemble_forecast(
-    answer: Any, events: list[RankedEvent], personal_notes: bool = False
+    answer: Any,
+    events: list[RankedEvent],
+    personal_notes: bool = False,
+    month: MonthRange | None = None,
 ) -> tuple[list[str], MonthlyForecast | None]:
     """Build the forecast from the Synthesizer's answer. Returns (errors, forecast).
 
@@ -171,7 +204,8 @@ def assemble_forecast(
     - of a group whose events do not all have the same dates, the largest part that does is
       merged (the earliest in `events` on a tie) and the other events are left out of it;
     - an event no accepted group refers to is appended with the Extractor's title and advice.
-    Members of a group keep the order of `events`, and the first one gives the event its id.
+    Members of a group keep the order of `events`; merged events get a canonical hash of their
+    sorted member ids.
     Personal notes are kept only when a life context was sent (`personal_notes`).
     """
     try:
@@ -213,5 +247,8 @@ def assemble_forecast(
     built.sort(key=lambda pair: (pair[1].date, order[pair[0].id]))
     forecast_events = [event for _, event in built]
     return [], MonthlyForecast(
-        theme=parsed.theme, events=forecast_events, ics_content=build_ics_calendar(forecast_events)
+        theme=parsed.theme,
+        events=forecast_events,
+        ics_content=build_ics_calendar(forecast_events),
+        days=score_month_days(forecast_events, month),
     )
